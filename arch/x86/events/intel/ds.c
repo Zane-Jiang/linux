@@ -23,6 +23,9 @@ DEFINE_PER_CPU_PAGE_ALIGNED(struct debug_store, cpu_debug_store);
 
 #define PEBS_FIXUP_SIZE		PAGE_SIZE
 
+#define CREATE_TRACE_POINTS
+#include <trace/events/pebs.h>
+
 /*
  * pebs_record_32 for p4 and core not supported
 
@@ -1824,8 +1827,10 @@ static void setup_pebs_fixed_sample_data(struct perf_event *event,
 	u64 sample_type;
 	int fll;
 
-	if (pebs == NULL)
+
+	if (pebs == NULL){
 		return;
+	}
 
 	sample_type = event->attr.sample_type;
 	fll = event->hw.flags & PERF_X86_EVENT_PEBS_LDLAT;
@@ -1954,6 +1959,7 @@ static void setup_pebs_fixed_sample_data(struct perf_event *event,
 		setup_pebs_time(event, data, pebs->tsc);
 
 	perf_sample_save_brstack(data, event, &cpuc->lbr_stack, NULL);
+	trace_pebs(pebs->ip, pebs->dla, pebs->tsc);
 }
 
 static void adaptive_pebs_save_regs(struct pt_regs *regs,
@@ -2114,8 +2120,11 @@ static void setup_pebs_adaptive_sample_data(struct perf_event *event,
 	 */
 	if (format_group & PEBS_DATACFG_MEMINFO) {
 		meminfo = next_record;
+		printk("format_group & PEBS_DATACFG_MEMINFO\n");
 		next_record = meminfo + 1;
 	}
+	printk("format_group = %llx\n",format_group);
+	printk("sample_type = %llx\n",sample_type);
 
 	if (format_group & PEBS_DATACFG_GP) {
 		gprs = next_record;
@@ -2169,6 +2178,7 @@ static void setup_pebs_adaptive_sample_data(struct perf_event *event,
 							  gprs ? gprs->ax : 0);
 			data->sample_flags |= PERF_SAMPLE_TRANSACTION;
 		}
+
 	}
 
 	if (format_group & PEBS_DATACFG_XMMS) {
@@ -2217,6 +2227,14 @@ static void setup_pebs_adaptive_sample_data(struct perf_event *event,
 			basic->format_size,
 			(u64)(next_record - __pebs),
 			format_group);
+
+	printk("basic->ip: %llx\n", basic->ip);
+	printk("basic->tsc: %llx\n", basic->tsc);
+	if(meminfo != NULL){
+		trace_pebs(basic->ip, meminfo->address, basic->tsc);
+	}else{
+		printk("meminfo == nullptr\n");
+	}
 }
 
 static inline void *

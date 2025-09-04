@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0
 VERSION = 6
-PATCHLEVEL = 16
+PATCHLEVEL = 17
 SUBLEVEL = 0
-EXTRAVERSION =
-NAME = Baby Opossum Posse
+EXTRAVERSION = Soar-support-jz
+NAME = Soar-support-(jz)
 
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"
