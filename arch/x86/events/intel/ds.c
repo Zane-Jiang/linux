@@ -21,7 +21,8 @@ DEFINE_PER_CPU_PAGE_ALIGNED(struct debug_store, cpu_debug_store);
 #define BTS_RECORD_SIZE		24
 
 #define PEBS_FIXUP_SIZE		PAGE_SIZE
-
+#define CREATE_TRACE_POINTS
+#include <trace/events/pebs.h>
 /*
  * pebs_record_32 for p4 and core not supported
 
@@ -2049,6 +2050,7 @@ static void setup_pebs_adaptive_sample_data(struct perf_event *event,
 		}
 	}
 
+	trace_pebs(basic->ip, meminfo->address, basic->tsc);
 	WARN_ONCE(next_record != __pebs + basic->format_size,
 			"PEBS record size %u, expected %llu, config %llx\n",
 			basic->format_size,
