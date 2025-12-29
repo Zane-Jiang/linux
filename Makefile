@@ -2,7 +2,7 @@
 VERSION = 6
 PATCHLEVEL = 17
 SUBLEVEL = 0
-EXTRAVERSION = -rc4
+EXTRAVERSION = -pebs-sora
 NAME = Baby Opossum Posse
 
 # *DOCUMENTATION*
