@@ -2120,11 +2120,8 @@ static void setup_pebs_adaptive_sample_data(struct perf_event *event,
 	 */
 	if (format_group & PEBS_DATACFG_MEMINFO) {
 		meminfo = next_record;
-		printk("format_group & PEBS_DATACFG_MEMINFO\n");
 		next_record = meminfo + 1;
 	}
-	printk("format_group = %llx\n",format_group);
-	printk("sample_type = %llx\n",sample_type);
 
 	if (format_group & PEBS_DATACFG_GP) {
 		gprs = next_record;
