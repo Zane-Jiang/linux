@@ -378,6 +378,33 @@ static int mpol_new_nodemask(struct mempolicy *pol, const nodemask_t *nodes)
 	if (nodes_empty(*nodes))
 		return -EINVAL;
 	pol->nodes = *nodes;
+
+	/*
+	 * For MPOL_WEIGHTED_INTERLEAVE, snapshot the current global
+	 * interleave weights into the policy.  This allows each VMA to
+	 * retain its own weight ratio independently of later global changes.
+	 */
+	if (pol->mode == MPOL_WEIGHTED_INTERLEAVE) {
+		struct weighted_interleave_state *state;
+		u8 *weights;
+
+		weights = kmalloc_array(nr_node_ids, sizeof(u8), GFP_KERNEL);
+		if (!weights)
+			return -ENOMEM;
+
+		rcu_read_lock();
+		state = rcu_dereference(wi_state);
+		if (state)
+			memcpy(weights, state->iw_table,
+			       nr_node_ids * sizeof(u8));
+		else
+			memset(weights, 1, nr_node_ids * sizeof(u8));
+		rcu_read_unlock();
+
+		/* Free any previous snapshot (e.g. rebind path) */
+		kfree(pol->il_weights);
+		pol->il_weights = weights;
+	}
 	return 0;
 }
 
@@ -476,6 +503,7 @@ static struct mempolicy *mpol_new(unsigned short mode, unsigned short flags,
 	policy->mode = mode;
 	policy->flags = flags;
 	policy->home_node = NUMA_NO_NODE;
+	policy->il_weights = NULL;
 
 	return policy;
 }
@@ -485,6 +513,7 @@ void __mpol_put(struct mempolicy *pol)
 {
 	if (!atomic_dec_and_test(&pol->refcnt))
 		return;
+	kfree(pol->il_weights);
 	kmem_cache_free(policy_cache, pol);
 }
 
@@ -2039,7 +2068,8 @@ retry:
 		if (node == MAX_NUMNODES)
 			return node;
 		current->il_prev = node;
-		current->il_weight = get_il_weight(node);
+		current->il_weight = policy->il_weights ?
+			policy->il_weights[node] : get_il_weight(node);
 	}
 	current->il_weight--;
 	return node;
@@ -2140,12 +2170,15 @@ static unsigned int weighted_interleave_nid(struct mempolicy *pol, pgoff_t ilx)
 	if (!nr_nodes)
 		return numa_node_id();
 
-	rcu_read_lock();
-
-	state = rcu_dereference(wi_state);
-	/* Uninitialized wi_state means we should assume all weights are 1 */
-	if (state)
-		table = state->iw_table;
+	/* Prefer per-policy weights over global state */
+	if (pol->il_weights) {
+		table = pol->il_weights;
+	} else {
+		rcu_read_lock();
+		state = rcu_dereference(wi_state);
+		if (state)
+			table = state->iw_table;
+	}
 
 	/* calculate the total weight */
 	for_each_node_mask(nid, nodemask)
@@ -2162,7 +2195,9 @@ static unsigned int weighted_interleave_nid(struct mempolicy *pol, pgoff_t ilx)
 		target -= weight;
 		nid = next_node_in(nid, nodemask);
 	}
-	rcu_read_unlock();
+
+	if (!pol->il_weights)
+		rcu_read_unlock();
 	return nid;
 }
 
@@ -2762,6 +2797,18 @@ struct mempolicy *__mpol_dup(struct mempolicy *old)
 	} else
 		*new = *old;
 
+	/* Deep-copy per-policy interleave weights */
+	if (old->il_weights) {
+		new->il_weights = kmalloc_array(nr_node_ids, sizeof(u8),
+						GFP_KERNEL);
+		if (!new->il_weights) {
+			kmem_cache_free(policy_cache, new);
+			return ERR_PTR(-ENOMEM);
+		}
+		memcpy(new->il_weights, old->il_weights,
+		       nr_node_ids * sizeof(u8));
+	}
+
 	if (current_cpuset_is_being_rebound()) {
 		nodemask_t mems = cpuset_mems_allowed(current);
 		mpol_rebind_policy(new, &mems);
@@ -2790,8 +2837,14 @@ bool __mpol_equal(struct mempolicy *a, struct mempolicy *b)
 	case MPOL_INTERLEAVE:
 	case MPOL_PREFERRED:
 	case MPOL_PREFERRED_MANY:
-	case MPOL_WEIGHTED_INTERLEAVE:
 		return !!nodes_equal(a->nodes, b->nodes);
+	case MPOL_WEIGHTED_INTERLEAVE:
+		if (!nodes_equal(a->nodes, b->nodes))
+			return false;
+		if (a->il_weights && b->il_weights)
+			return !memcmp(a->il_weights, b->il_weights,
+				       nr_node_ids * sizeof(u8));
+		return a->il_weights == b->il_weights;
 	case MPOL_LOCAL:
 		return true;
 	default:
