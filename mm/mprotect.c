@@ -703,6 +703,8 @@ long change_protection(struct mmu_gather *tlb,
 	BUG_ON((cp_flags & MM_CP_UFFD_WP_ALL) == MM_CP_UFFD_WP_ALL);
 
 #ifdef CONFIG_NUMA_BALANCING
+	if ((cp_flags & MM_CP_PROT_NUMA) && (vma->vm_flags & VM_NO_NUMA))
+		return 0;
 	/*
 	 * Ordinary protection updates (mprotect, uffd-wp, softdirty tracking)
 	 * are expected to reflect their requirements via VMA flags such that

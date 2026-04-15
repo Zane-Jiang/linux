@@ -2,8 +2,8 @@
 VERSION = 6
 PATCHLEVEL = 17
 SUBLEVEL = 0
-EXTRAVERSION = Soar-support-jz
-NAME = Soar-support-(jz)
+EXTRAVERSION = Soar-support-jz-adv_migrate
+NAME = Soar-support-(jz)-adv_migrate
 
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"

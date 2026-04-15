@@ -1345,6 +1345,12 @@ static int madvise_vma_behavior(struct madvise_behavior *madv_behavior)
 		if (error)
 			goto out;
 		break;
+	case MADV_NOMIGRATE:
+		new_flags |= VM_NO_NUMA;
+		break;
+	case MADV_MIGRATE:
+		new_flags &= ~VM_NO_NUMA;
+		break;
 	case __MADV_SET_ANON_VMA_NAME:
 		/* Only anonymous mappings can be named */
 		if (vma->vm_file && !vma_is_anon_shmem(vma))
@@ -1458,6 +1464,10 @@ madvise_behavior_valid(int behavior)
 	case MADV_PAGEOUT:
 	case MADV_POPULATE_READ:
 	case MADV_POPULATE_WRITE:
+#ifdef CONFIG_NUMA_BALANCING
+	case MADV_NOMIGRATE:
+	case MADV_MIGRATE:
+#endif
 #ifdef CONFIG_KSM
 	case MADV_MERGEABLE:
 	case MADV_UNMERGEABLE:
@@ -1492,6 +1502,10 @@ static bool process_madvise_remote_valid(int behavior)
 	case MADV_PAGEOUT:
 	case MADV_WILLNEED:
 	case MADV_COLLAPSE:
+#ifdef CONFIG_NUMA_BALANCING
+	case MADV_NOMIGRATE:
+	case MADV_MIGRATE:
+#endif
 		return true;
 	default:
 		return false;
