@@ -165,6 +165,9 @@ static unsigned int *node_bw_table;
  */
 static DEFINE_MUTEX(wi_state_lock);
 
+/* Global phase offset for weighted interleave experiments */
+static unsigned int il_global_phase_offset;
+
 static u8 get_il_weight(int node)
 {
 	struct weighted_interleave_state *state;
@@ -1046,8 +1049,37 @@ static long do_set_mempolicy(unsigned short mode, unsigned short flags,
 	current->mempolicy = new;
 	if (new && (new->mode == MPOL_INTERLEAVE ||
 		    new->mode == MPOL_WEIGHTED_INTERLEAVE)) {
+		unsigned int phase_off, i;
+
 		current->il_prev = MAX_NUMNODES-1;
 		current->il_weight = 0;
+
+		/*
+		 * Apply global phase offset: fast-forward the interleave
+		 * counter by phase_off steps.  This shifts which pages in
+		 * the allocation sequence land on which NUMA node, without
+		 * changing the overall interleave ratio.
+		 */
+		phase_off = il_global_phase_offset;
+		for (i = 0; i < phase_off; i++) {
+			if (new->mode == MPOL_WEIGHTED_INTERLEAVE) {
+				if (!current->il_weight ||
+				    !node_isset(current->il_prev, new->nodes)) {
+					current->il_prev = next_node_in(
+						current->il_prev, new->nodes);
+					if (current->il_prev == MAX_NUMNODES)
+						break;
+					current->il_weight = new->il_weights ?
+						new->il_weights[current->il_prev] :
+						get_il_weight(current->il_prev);
+				}
+				current->il_weight--;
+			} else {
+				/* MPOL_INTERLEAVE: simple round-robin */
+				current->il_prev = next_node_in(
+					current->il_prev, new->nodes);
+			}
+		}
 	}
 	task_unlock(current);
 	mpol_put(old);
@@ -3768,7 +3800,29 @@ static struct kobj_attribute wi_auto_attr =
 	__ATTR(auto, 0664, weighted_interleave_auto_show,
 			   weighted_interleave_auto_store);
 
+static ssize_t phase_offset_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", il_global_phase_offset);
+}
+
+static ssize_t phase_offset_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+
+	il_global_phase_offset = val;
+	return count;
+}
+
+static struct kobj_attribute wi_phase_offset_attr =
+	__ATTR(phase_offset, 0664, phase_offset_show, phase_offset_store);
+
 static void wi_cleanup(void) {
+	sysfs_remove_file(&wi_group->wi_kobj, &wi_phase_offset_attr.attr);
 	sysfs_remove_file(&wi_group->wi_kobj, &wi_auto_attr.attr);
 	sysfs_wi_node_delete_all();
 	wi_state_free();
@@ -3872,6 +3926,10 @@ static int __init add_weighted_interleave_group(struct kobject *mempolicy_kobj)
 		goto err_put_kobj;
 
 	err = sysfs_create_file(&wi_group->wi_kobj, &wi_auto_attr.attr);
+	if (err)
+		goto err_put_kobj;
+
+	err = sysfs_create_file(&wi_group->wi_kobj, &wi_phase_offset_attr.attr);
 	if (err)
 		goto err_put_kobj;
 
