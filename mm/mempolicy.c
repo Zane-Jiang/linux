@@ -1843,6 +1843,349 @@ SYSCALL_DEFINE3(set_mempolicy, int, mode, const unsigned long __user *, nmask,
 	return kernel_set_mempolicy(mode, nmask, maxnode);
 }
 
+/*
+ * Copy mempolicy_args from userspace using the extensible-struct pattern.
+ * Unknown trailing non-zero bytes in the user struct cause -E2BIG.
+ */
+static int copy_mempolicy_args_from_user(struct mempolicy_args *kargs,
+					 const struct mempolicy_args __user *uargs,
+					 size_t usize)
+{
+	if (!usize || usize < MEMPOLICY_ARGS_SIZE_VER0)
+		return -EINVAL;
+
+	return copy_struct_from_user(kargs, sizeof(*kargs), uargs, usize);
+}
+
+/*
+ * Apply user-supplied interleave weights to a newly-created policy,
+ * bypassing the global sysfs weights entirely.
+ */
+static int mpol_set_user_weights(struct mempolicy *pol,
+				 const u8 __user *uweights,
+				 unsigned long maxnode)
+{
+	u8 *weights;
+	unsigned long count;
+	int i;
+
+	if (pol->mode != MPOL_WEIGHTED_INTERLEAVE)
+		return -EINVAL;
+
+	count = min_t(unsigned long, maxnode, nr_node_ids);
+
+	weights = kmalloc_array(nr_node_ids, sizeof(u8), GFP_KERNEL);
+	if (!weights)
+		return -ENOMEM;
+
+	/* Default all weights to 1, then copy user-provided portion */
+	memset(weights, 1, nr_node_ids * sizeof(u8));
+	if (copy_from_user(weights, uweights, count * sizeof(u8))) {
+		kfree(weights);
+		return -EFAULT;
+	}
+
+	/* Validate: all weights for nodes in the policy must be > 0 */
+	for (i = 0; i < nr_node_ids; i++) {
+		if (node_isset(i, pol->nodes) && weights[i] == 0) {
+			kfree(weights);
+			return -EINVAL;
+		}
+	}
+
+	kfree(pol->il_weights);
+	pol->il_weights = weights;
+	return 0;
+}
+
+static long do_set_mempolicy2(struct mempolicy_args *kargs)
+{
+	struct mempolicy *new, *old;
+	unsigned short mode_flags;
+	nodemask_t nodes;
+	NODEMASK_SCRATCH(scratch);
+	int mode = kargs->mode;
+	int ret;
+
+	if (!scratch)
+		return -ENOMEM;
+
+	mode_flags = kargs->mode_flags & MPOL_MODE_FLAGS;
+	if ((unsigned int)mode >= MPOL_MAX) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if ((mode_flags & MPOL_F_STATIC_NODES) &&
+	    (mode_flags & MPOL_F_RELATIVE_NODES)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (mode_flags & MPOL_F_NUMA_BALANCING) {
+		if (mode == MPOL_BIND || mode == MPOL_PREFERRED_MANY)
+			mode_flags |= (MPOL_F_MOF | MPOL_F_MORON);
+		else {
+			ret = -EINVAL;
+			goto out;
+		}
+	}
+
+	ret = get_nodes(&nodes,
+			(const unsigned long __user *)(uintptr_t)kargs->pol_nodes,
+			kargs->pol_maxnode);
+	if (ret)
+		goto out;
+
+	new = mpol_new(mode, mode_flags, &nodes);
+	if (IS_ERR(new)) {
+		ret = PTR_ERR(new);
+		goto out;
+	}
+
+	task_lock(current);
+	ret = mpol_set_nodemask(new, &nodes, scratch);
+	if (ret) {
+		task_unlock(current);
+		mpol_put(new);
+		goto out;
+	}
+
+	/*
+	 * If user provided explicit weights, override the snapshot
+	 * that mpol_set_nodemask() took from the global sysfs table.
+	 */
+	if (kargs->il_weights && new &&
+	    new->mode == MPOL_WEIGHTED_INTERLEAVE) {
+		ret = mpol_set_user_weights(new,
+			(const u8 __user *)(uintptr_t)kargs->il_weights,
+			kargs->pol_maxnode);
+		if (ret) {
+			task_unlock(current);
+			mpol_put(new);
+			goto out;
+		}
+	}
+
+	if (kargs->home_node >= 0 && new) {
+		if (new->mode != MPOL_BIND &&
+		    new->mode != MPOL_PREFERRED_MANY) {
+			task_unlock(current);
+			mpol_put(new);
+			ret = -EINVAL;
+			goto out;
+		}
+		new->home_node = kargs->home_node;
+	}
+
+	old = current->mempolicy;
+	current->mempolicy = new;
+	if (new && (new->mode == MPOL_INTERLEAVE ||
+		    new->mode == MPOL_WEIGHTED_INTERLEAVE)) {
+		current->il_prev = MAX_NUMNODES-1;
+		current->il_weight = 0;
+	}
+	task_unlock(current);
+	mpol_put(old);
+	ret = 0;
+out:
+	NODEMASK_SCRATCH_FREE(scratch);
+	return ret;
+}
+
+SYSCALL_DEFINE2(set_mempolicy2,
+		const struct mempolicy_args __user *, uargs,
+		size_t, usize)
+{
+	struct mempolicy_args kargs;
+	int err;
+
+	err = copy_mempolicy_args_from_user(&kargs, uargs, usize);
+	if (err)
+		return err;
+
+	return do_set_mempolicy2(&kargs);
+}
+
+static long do_mbind2(unsigned long start, unsigned long len,
+		      struct mempolicy_args *kargs, unsigned int flags)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma, *prev;
+	struct vma_iterator vmi;
+	struct migration_mpol mmpol;
+	struct mempolicy *new;
+	unsigned long end;
+	unsigned short mode_flags;
+	nodemask_t nodes;
+	int mode = kargs->mode;
+	long err;
+	long nr_failed;
+	LIST_HEAD(pagelist);
+
+	if (flags & ~(unsigned long)MPOL_MF_VALID)
+		return -EINVAL;
+	if ((flags & MPOL_MF_MOVE_ALL) && !capable(CAP_SYS_NICE))
+		return -EPERM;
+
+	if (start & ~PAGE_MASK)
+		return -EINVAL;
+
+	if (mode == MPOL_DEFAULT)
+		flags &= ~MPOL_MF_STRICT;
+
+	len = PAGE_ALIGN(len);
+	end = start + len;
+	if (end < start)
+		return -EINVAL;
+	if (end == start)
+		return 0;
+
+	mode_flags = kargs->mode_flags & MPOL_MODE_FLAGS;
+	if ((unsigned int)mode >= MPOL_MAX)
+		return -EINVAL;
+	if ((mode_flags & MPOL_F_STATIC_NODES) &&
+	    (mode_flags & MPOL_F_RELATIVE_NODES))
+		return -EINVAL;
+	if (mode_flags & MPOL_F_NUMA_BALANCING) {
+		if (mode == MPOL_BIND || mode == MPOL_PREFERRED_MANY)
+			mode_flags |= (MPOL_F_MOF | MPOL_F_MORON);
+		else
+			return -EINVAL;
+	}
+
+	err = get_nodes(&nodes,
+			(const unsigned long __user *)(uintptr_t)kargs->pol_nodes,
+			kargs->pol_maxnode);
+	if (err)
+		return err;
+
+	new = mpol_new(mode, mode_flags, &nodes);
+	if (IS_ERR(new))
+		return PTR_ERR(new);
+
+	if (!new)
+		flags |= MPOL_MF_DISCONTIG_OK;
+
+	if (flags & (MPOL_MF_MOVE | MPOL_MF_MOVE_ALL))
+		lru_cache_disable();
+	{
+		NODEMASK_SCRATCH(scratch);
+		if (scratch) {
+			mmap_write_lock(mm);
+			err = mpol_set_nodemask(new, &nodes, scratch);
+			if (err)
+				mmap_write_unlock(mm);
+		} else
+			err = -ENOMEM;
+		NODEMASK_SCRATCH_FREE(scratch);
+	}
+	if (err)
+		goto mpol_out;
+
+	/* Override global weights with user-supplied weights */
+	if (kargs->il_weights && new &&
+	    new->mode == MPOL_WEIGHTED_INTERLEAVE) {
+		err = mpol_set_user_weights(new,
+			(const u8 __user *)(uintptr_t)kargs->il_weights,
+			kargs->pol_maxnode);
+		if (err) {
+			mmap_write_unlock(mm);
+			goto mpol_out;
+		}
+	}
+
+	nr_failed = queue_pages_range(mm, start, end, &nodes,
+			flags | MPOL_MF_INVERT | MPOL_MF_WRLOCK, &pagelist);
+
+	if (nr_failed < 0) {
+		err = nr_failed;
+		nr_failed = 0;
+	} else {
+		vma_iter_init(&vmi, mm, start);
+		prev = vma_prev(&vmi);
+		for_each_vma_range(vmi, vma, end) {
+			err = mbind_range(&vmi, vma, &prev, start, end, new);
+			if (err)
+				break;
+		}
+	}
+
+	if (!err && !list_empty(&pagelist)) {
+		if (!new) {
+			new = get_task_policy(current);
+			mpol_get(new);
+		}
+		mmpol.pol = new;
+		mmpol.ilx = 0;
+
+		if (new->mode == MPOL_INTERLEAVE ||
+		    new->mode == MPOL_WEIGHTED_INTERLEAVE) {
+			struct folio *folio;
+			unsigned int order;
+			unsigned long addr = -EFAULT;
+
+			list_for_each_entry(folio, &pagelist, lru) {
+				if (!folio_test_ksm(folio))
+					break;
+			}
+			if (!list_entry_is_head(folio, &pagelist, lru)) {
+				vma_iter_init(&vmi, mm, start);
+				for_each_vma_range(vmi, vma, end) {
+					addr = page_address_in_vma(folio,
+						folio_page(folio, 0), vma);
+					if (addr != -EFAULT)
+						break;
+				}
+			}
+			if (addr != -EFAULT) {
+				order = folio_order(folio);
+				mpol_cond_put(get_vma_policy(vma, addr, order,
+							     &mmpol.ilx));
+				mmpol.ilx -= folio->index >> order;
+			}
+		}
+	}
+
+	mmap_write_unlock(mm);
+
+	if (!err && !list_empty(&pagelist)) {
+		nr_failed |= migrate_pages(&pagelist,
+				alloc_migration_target, NULL,
+				(unsigned long)&mmpol,
+				MIGRATE_SYNC, MR_MEMPOLICY_MBIND, NULL);
+	}
+
+	if (nr_failed && (flags & MPOL_MF_STRICT))
+		err = -EIO;
+
+	if (!list_empty(&pagelist))
+		putback_movable_pages(&pagelist);
+
+mpol_out:
+	mpol_put(new);
+	if (flags & (MPOL_MF_MOVE | MPOL_MF_MOVE_ALL))
+		lru_cache_enable();
+	return err;
+}
+
+SYSCALL_DEFINE5(mbind2,
+		unsigned long, start,
+		unsigned long, len,
+		const struct mempolicy_args __user *, uargs,
+		size_t, usize,
+		unsigned int, flags)
+{
+	struct mempolicy_args kargs;
+	int err;
+
+	start = untagged_addr(start);
+
+	err = copy_mempolicy_args_from_user(&kargs, uargs, usize);
+	if (err)
+		return err;
+
+	return do_mbind2(start, len, &kargs, flags);
+}
+
 static int kernel_migrate_pages(pid_t pid, unsigned long maxnode,
 				const unsigned long __user *old_nodes,
 				const unsigned long __user *new_nodes)
@@ -2680,15 +3023,21 @@ static unsigned long alloc_pages_bulk_weighted_interleave(gfp_t gfp,
 	if (!weights)
 		return total_allocated;
 
-	rcu_read_lock();
-	state = rcu_dereference(wi_state);
-	if (state) {
-		memcpy(weights, state->iw_table, nr_node_ids * sizeof(u8));
-		rcu_read_unlock();
+	/* Prefer per-policy weights over global state */
+	if (pol->il_weights) {
+		memcpy(weights, pol->il_weights, nr_node_ids * sizeof(u8));
 	} else {
-		rcu_read_unlock();
-		for (i = 0; i < nr_node_ids; i++)
-			weights[i] = 1;
+		rcu_read_lock();
+		state = rcu_dereference(wi_state);
+		if (state) {
+			memcpy(weights, state->iw_table,
+			       nr_node_ids * sizeof(u8));
+			rcu_read_unlock();
+		} else {
+			rcu_read_unlock();
+			for (i = 0; i < nr_node_ids; i++)
+				weights[i] = 1;
+		}
 	}
 
 	/* calculate total, detect system default usage */

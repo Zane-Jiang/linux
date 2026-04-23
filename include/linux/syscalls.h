@@ -72,6 +72,7 @@ struct open_how;
 struct mount_attr;
 struct landlock_ruleset_attr;
 struct lsm_ctx;
+struct mempolicy_args;
 enum landlock_rule_type;
 struct cachestat_range;
 struct cachestat;
@@ -986,6 +987,11 @@ asmlinkage long sys_memfd_secret(unsigned int flags);
 asmlinkage long sys_set_mempolicy_home_node(unsigned long start, unsigned long len,
 					    unsigned long home_node,
 					    unsigned long flags);
+asmlinkage long sys_set_mempolicy2(const struct mempolicy_args __user *uargs,
+				   size_t usize);
+asmlinkage long sys_mbind2(unsigned long start, unsigned long len,
+			  const struct mempolicy_args __user *uargs,
+			  size_t usize, unsigned int flags);
 asmlinkage long sys_cachestat(unsigned int fd,
 		struct cachestat_range __user *cstat_range,
 		struct cachestat __user *cstat, unsigned int flags);

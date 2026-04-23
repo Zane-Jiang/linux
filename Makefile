@@ -2,8 +2,8 @@
 VERSION = 6
 PATCHLEVEL = 17
 SUBLEVEL = 0
-EXTRAVERSION = Soar-support-jz-adv_migrate-object-interleave
-NAME = Soar-support-(jz)-adv_migrate
+EXTRAVERSION = Soar-adv_migrate-per_object_interleave
+NAME = 
 
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"

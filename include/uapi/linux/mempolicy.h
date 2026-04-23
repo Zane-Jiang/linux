@@ -7,6 +7,7 @@
 #define _UAPI_LINUX_MEMPOLICY_H
 
 #include <linux/errno.h>
+#include <linux/types.h>
 
 
 /*
@@ -72,5 +73,32 @@ enum {
 #define RECLAIM_ZONE	(1<<0)	/* Run shrink_inactive_list on the zone */
 #define RECLAIM_WRITE	(1<<1)	/* Writeout pages during reclaim */
 #define RECLAIM_UNMAP	(1<<2)	/* Unmap pages during reclaim */
+
+/*
+ * struct mempolicy_args - extensible arguments for set_mempolicy2/mbind2
+ *
+ * The structure is versioned by size and thus extensible.
+ * New members must go at the end and must be properly 64-bit aligned.
+ *
+ * @mode:        Policy mode (MPOL_DEFAULT, MPOL_WEIGHTED_INTERLEAVE, etc.)
+ * @mode_flags:  Optional mode flags (MPOL_F_STATIC_NODES, etc.)
+ * @home_node:   Home node for MPOL_BIND / MPOL_PREFERRED_MANY (-1 = none)
+ * @pol_maxnode: Max number of bits in @pol_nodes
+ * @pol_nodes:   Pointer to user nodemask (unsigned long array)
+ * @il_weights:  Pointer to per-node interleave weight array (__u8[]),
+ *               one entry per node id up to @pol_maxnode.
+ *               NULL means use the global (sysfs) weights.
+ *               Only meaningful for MPOL_WEIGHTED_INTERLEAVE.
+ */
+struct mempolicy_args {
+	__u16	mode;
+	__u16	mode_flags;
+	__s32	home_node;
+	__u64	pol_maxnode;
+	__u64	pol_nodes;	/* pointer to unsigned long __user array */
+	__u64	il_weights;	/* pointer to __u8 __user array, or 0 */
+};
+
+#define MEMPOLICY_ARGS_SIZE_VER0 40 /* sizeof first published struct */
 
 #endif /* _UAPI_LINUX_MEMPOLICY_H */

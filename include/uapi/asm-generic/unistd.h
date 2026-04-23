@@ -858,8 +858,14 @@ __SYSCALL(__NR_file_getattr, sys_file_getattr)
 #define __NR_file_setattr 469
 __SYSCALL(__NR_file_setattr, sys_file_setattr)
 
+/* mm/mempolicy.c */
+#define __NR_set_mempolicy2 470
+__SYSCALL(__NR_set_mempolicy2, sys_set_mempolicy2)
+#define __NR_mbind2 471
+__SYSCALL(__NR_mbind2, sys_mbind2)
+
 #undef __NR_syscalls
-#define __NR_syscalls 470
+#define __NR_syscalls 472
 
 /*
  * 32 bit systems traditionally used different

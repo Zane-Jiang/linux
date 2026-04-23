@@ -2224,9 +2224,6 @@ static void setup_pebs_adaptive_sample_data(struct perf_event *event,
 			basic->format_size,
 			(u64)(next_record - __pebs),
 			format_group);
-
-	printk("basic->ip: %llx\n", basic->ip);
-	printk("basic->tsc: %llx\n", basic->tsc);
 	if(meminfo != NULL){
 		trace_pebs(basic->ip, meminfo->address, basic->tsc);
 	}else{
